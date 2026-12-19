@@ -86,9 +86,8 @@ test('16 point at a part to learn it, pinch to pull it out, click works too', as
   const noErrors = watchErrors(page);
   await openApp(page);
   await formModel(page, 'Human Brain');
-  await play(page, 2.0, { pose: 'open' });                                         // open hand = exploded
+  await page.keyboard.press('e'); await play(page, 2.0, null);                         // explode to inspect parts
   expect((await status(page)).explode).toBeGreaterThan(0.95);
-  await play(page, 0.2, { ramp: [1, 0.3] });                                       // fingers curl on the way to pointing...
   await pointAtPart(page, 'Hippocampus');
   let s = await status(page);
   expect(s.selected).toBe('Hippocampus');

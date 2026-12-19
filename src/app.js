@@ -21,19 +21,20 @@ const HAND_PITCH_GAIN = 2.5;   // raising / lowering the hand by 10 % of the fra
 const DWELL_S = 0.45;          // point at a part this long to select it
 const QUIZ_LEN = 5;
 
+const IS_MOBILE = typeof matchMedia === 'function' && (matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) <= 820);
 const CFG = {
-  n: clamp(parseInt(qs.get('n'), 10) || 200000, 5000, 1000000),
+  n: clamp(parseInt(qs.get('n'), 10) || (IS_MOBILE ? 90000 : 200000), 5000, 1000000),
   manual: qs.get('manual') === '1',             // tests: deterministic clock, frames only via wonderSnap.advance()
   autostart: qs.get('autostart'),                // 'camera' | 'nocamera'
   start: clamp(parseInt(qs.get('model'), 10) || 0, 0, CATALOG.length - 1),
-  dpr: qs.get('dpr') ? parseFloat(qs.get('dpr')) : Math.min(window.devicePixelRatio || 1, 2),
+  dpr: qs.get('dpr') ? parseFloat(qs.get('dpr')) : Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.5 : 2),
   trails: qs.get('trails') !== '0',
 };
 
 const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
-const POSE_UI = { [OPEN]: ['✋', 'Open hand'], [FIST]: ['✊', 'Fist'], [PEACE]: ['✌', 'Peace'], [POINT]: ['☝', 'Pointing'], other: ['🤚', 'Moving'], [NONE]: ['·', 'No hand'] };
-const POSE_COLOR = { [OPEN]: '#66e0ff', [FIST]: '#ffd166', [PEACE]: '#ff6bd6', [POINT]: '#7dff9b', other: '#e8f1ff', [NONE]: '#e8f1ff' };
+const POSE_UI = { [OPEN]: ['✋', 'Open hand'], [FIST]: ['✊', 'Fist'], [PEACE]: ['✌', 'Peace'], [POINT]: ['☝', 'Pointing'], horns: ['🤘', 'Horns'], thumbs_up: ['👍', 'Thumbs up'], other: ['🤚', 'Moving'], [NONE]: ['·', 'No hand'] };
+const POSE_COLOR = { [OPEN]: '#66e0ff', [FIST]: '#ffd166', [PEACE]: '#ff6bd6', [POINT]: '#7dff9b', horns: '#ff7b72', thumbs_up: '#54a0ff', other: '#e8f1ff', [NONE]: '#e8f1ff' };
 const rgbCss = (c, a = 1) => `rgba(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}, ${a})`;
 const CATEGORIES = [...new Set(CATALOG.map((d) => d.category))];
 
@@ -87,14 +88,13 @@ class Demo {
     if (app.ctl.state.state !== IDLE) { snap(); add(1.5, () => null); }
     for (const name of ['Eiffel Tower', 'Human Brain', 'Human Heart', 'Sports Car']) {
       const i = CATALOG.findIndex((d) => d.name === name);
-      add(0.4, () => null, pick(i)); snap(); add(1.4, H('open')); add(3.0, H('fist'));
+      add(0.4, () => null, pick(i)); snap(); add(1.4, () => null); add(3.0, H('fist'));
+      add(1.6, H('open'));                                                // open palm = dissolve
+      add(2.2, H('fist'));                                                // closed fist = re-form
       if (isMachine(i)) {
-        add(2.6, (u) => synthHand({ ...at, pose: 'partial', f: u }));
-        add(1.4, H('open'));
-        add(3.2, (u) => synthHand({ ...at, pose: 'open', angle: 0.55 * Math.sin(u * Math.PI * 2) }));   // twist to turn it
-        add(2.2, (u) => synthHand({ ...at, pose: 'partial', f: 1 - u }));
-        add(1.2, H('fist'));
-      } else add(1.5, H('fist'));
+        add(2.4, (u) => synthHand({ ...at, pose: 'fist', angle: 0.45 * Math.sin(u * Math.PI * 2) }), () => { app.manualExplode = 1; });
+        add(1.6, H('fist'), () => { app.manualExplode = 0; });
+      }
       snap(); add(1.6, () => null);
     }
   }
@@ -125,7 +125,8 @@ class App {
     this.color = [...CATALOG[CFG.start].color];
     this.explode = 0; this.manualExplode = 0; this.tintMix = 0; this.scale = 1;
     this.spin = 0; this.pitch = 0; this.grab = null; this.handRotate = true; this.handRotating = false;
-    this.dragYaw = 0; this.autoRotate = true; this.labelsOn = true; this.trails = CFG.trails;
+    this.dragYaw = 0; this.dragPitch = 0; this.autoRotate = true; this.labelsOn = true; this.trails = CFG.trails;
+    this.camFacing = 'user';
     this.zoom = 1; this.zoomTarget = 1; this.zoomGrab = null;
     this.pulse = 1; this.flow = 0; this.expHist = []; this.wasBusy = false;
     this.sel = -1; this.pulled = false; this.pullAmt = 0; this.hover = { li: -1, t0: 0 }; this.anchors = []; this.pointer = null; this.lostT = 0;
@@ -136,23 +137,54 @@ class App {
     this.t = 0; this.last = null; this.frames = 0; this.fps = 0; this._fpsN = 0; this._fpsT = 0;
     this.handSource = null; this.handSource2 = null; this.lastSynthT = -1; this.demo = null; this.demoHand = undefined;
     this.autoFormAt = null; this.hudTick = 0; this.lastIndexShown = -1; this.sliderActive = false;
+    this.lastThumbT = -1e9; this.lastHornsT = -1e9; this.twoHandGrab = null;
     this.activeCat = CATALOG[CFG.start].category;
     this.gain = clamp(0.22 * Math.sqrt(250000 / CFG.n), 0.15, 0.6);
+    this.contextLost = false;
+    this._camStarting = false;
+    this.spread = 1.0;
+    this.drawScale = 1.0;
+    this._lowFpsN = 0;
+    this.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.toast('WebGL context lost. Please reload the page.');
+    });
     this.resize();
     addEventListener('resize', () => this.resize());
+    addEventListener('orientationchange', () => setTimeout(() => this.resize(), 120));
+    addEventListener('pagehide', () => this.dispose());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.camOn && IS_MOBILE) this.stopCamera();
+    });
     this.buildUI();
     this.bindInput();
-    this.store.request(CFG.start).then(() => this.prefetch());
+    if (innerWidth <= 820 || innerHeight <= 540) {
+      this.$('panel')?.classList.add('collapsed');
+      const pt = this.$('panelToggle');
+      if (pt) { pt.textContent = '▴'; pt.setAttribute('aria-expanded', 'false'); }
+    }
+    this.store.request(CFG.start).then(() => this.prefetch()).catch(() => {});
   }
 
-  prefetch() { this.store.request((this.ctl.state.index + 1) % CATALOG.length); }
+  dispose() {
+    this.stopCamera();
+    this.voice?.stop();
+    if (this.recorder?.on) this.recorder.stop().catch(() => {});
+    this.renderer?.dispose();
+  }
+
+  prefetch() { this.store.request((this.ctl.state.index + 1) % CATALOG.length).catch(() => {}); }
 
   resize() {
-    const w = innerWidth, h = innerHeight, dpr = CFG.dpr;
+    const w = document.documentElement.clientWidth || innerWidth;
+    const h = document.documentElement.clientHeight || innerHeight;
+    if (!qs.get('dpr')) CFG.dpr = Math.min(window.devicePixelRatio || 1, w <= 820 || IS_MOBILE ? 1.5 : 2);
+    const dpr = CFG.dpr;
     for (const c of [this.canvas, this.overlay]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     const aspect = w / h, wide = aspect > 1.25 && w > 820;
-    this.offX = wide ? 0.9 * Math.min(1.15, aspect / 1.78) : 0;       // the model sits in the right third (like the demo)
-    this.offY = wide ? 0 : 0.22;
+    this.offX = wide ? 0.9 * Math.min(1.15, aspect / 1.78) : 0;
+    this.offY = wide ? 0 : (h > w ? 0.24 : 0.08);
     this.dist = Math.max(3.4, 1.25 / (Math.tan((20 * Math.PI) / 180) * aspect));
     this.proj = perspective(40, aspect, 0.05, 30);
     this.projView = mul4(this.proj, translate4(this.offX, this.offY, -this.dist));
@@ -160,6 +192,7 @@ class App {
 
   // ------------------------------------------------------------ frame
   frame(t) {
+    if (this.contextLost) return;
     const dt = this.last === null ? 1 / 60 : clamp(t - this.last, 0, 1 / 30);   // clamp dt: spring physics stays stable on hitches
     this.last = t; this.t = t;
     const ctl = this.ctl, st = ctl.state;
@@ -178,7 +211,28 @@ class App {
       ctl.onHands([src(t), this.handSource2?.(t)].filter(Boolean), t);
     }
     if (this.autoFormAt !== null && t >= this.autoFormAt) { this.autoFormAt = null; if (st.state === SPHERE) ctl.keyPose(FIST, t); }
+    if (st.state === IDLE && this.camOn && ctl.handVisible(t) && !this.demo && !CFG.manual) ctl.keySnap(t);
     ctl.tick(t);
+
+    if (ctl.swipe) {
+      const sw = ctl.swipe; ctl.swipe = null;
+      if (sw === 'right') { this.selectModel(st.index + 1); this.toast(`👉 Swiped next: ${CATALOG[this.ctl.state.index].name}`); }
+      else if (sw === 'left') { this.selectModel(st.index - 1); this.toast(`👈 Swiped prev: ${CATALOG[this.ctl.state.index].name}`); }
+    }
+    if (ctl.clap) {
+      ctl.clap = false;
+      this.manualExplode = 0;
+      this.toast('👏 Clap! Assembled together');
+    }
+    if (ctl.pose === 'thumbs_up' && t - this.lastThumbT > 1.2) {
+      this.lastThumbT = t;
+      this.toggle('autoRotate', 'bRotate');
+      this.toast(`👍 Auto-rotate ${this.autoRotate ? 'on' : 'off'}`);
+    }
+    if (ctl.pose === 'horns' && t - this.lastHornsT > 1.2) {
+      this.lastHornsT = t;
+      this.toggleCut();
+    }
 
     // 2. make sure the current model is on the GPU (built in the worker)
     if (st.targetDirty) {
@@ -186,7 +240,9 @@ class App {
       if (m) {
         this.renderer.setModel(m); this.model = m; this.uploaded = st.index; this.uploadT = t; st.targetDirty = false;
         this.manualExplode = this.quiz ? 1 : 0; this.sel = -1; this.pulled = false; this.zoomTarget = 1; this.prefetch();
-      } else this.store.request(st.index);
+      } else {
+        this.store.request(st.index).catch(() => {});
+      }
     }
     const ready = this.uploaded === st.index && !st.targetDirty;
     const machine = ready && isMachine(st.index);
@@ -199,13 +255,12 @@ class App {
     const busyHand = pointing || ctl.pinch;                               // pointing / pinching must not move or explode the model
     const twoHands = vis && ctl.secondVisible(t) && formed;
 
-    // 3. exploded view: hand openness when a hand is visible, else slider / keys / wheel / voice / quiz
+    // 3. exploded view: slider / keys / wheel / voice / quiz / clap
     let target = 0;
     if (formed && machine) {
-      // only a hand in THIS frame steers it (a hand that just left keeps its last openness for a while)
-      if (vis && ctl.landmarks && !busyHand && !twoHands) { target = smooth(0.12, 0.85, ctl.openness); this.manualExplode = target; }
-      else target = this.manualExplode;
-      // curling the fingers into a point / pinch briefly reads as "closing": restore the openest recent value
+      target = this.manualExplode;
+      if (ctl.twoHandFist) { target = 0; this.manualExplode = 0; }
+      else if (ctl.twoHandOpen) { target = 1; this.manualExplode = 1; }
       this.expHist.push([t, target]);
       while (this.expHist[0][0] < t - 0.5) this.expHist.shift();
       if (busyHand && !this.wasBusy) { this.manualExplode = Math.max(...this.expHist.map((h) => h[1])); target = this.manualExplode; }
@@ -214,12 +269,20 @@ class App {
     this.explode += (target - this.explode) * (1 - Math.exp(-dt * 7));
     if (Math.abs(this.explode - target) < 1e-4) this.explode = target;
 
-    // 4. zoom: two hands apart = bigger, together = smaller (relative to where they started)
+    // 4. zoom & 3D steering: two hands apart = bigger, together = smaller; tilt = steering
     if (twoHands) {
       const a = ctl.landmarks[9], b = ctl.second[9], spread = Math.hypot((a[0] - b[0]) * ctl.aspect, a[1] - b[1]);
       if (!this.zoomGrab) this.zoomGrab = { spread: Math.max(spread, 0.02), zoom: this.zoomTarget };
       this.zoomTarget = clamp((this.zoomGrab.zoom * spread) / this.zoomGrab.spread, 0.5, 2.6);
-    } else this.zoomGrab = null;
+      if (ctl.twoHandRoll !== undefined) {
+        if (this.twoHandGrab === null) this.twoHandGrab = { roll: ctl.twoHandRoll, spin: this.spin };
+        const dRoll = wrapPi(ctl.twoHandRoll - this.twoHandGrab.roll);
+        this.spin += (this.twoHandGrab.spin + dRoll * 1.8 - this.spin) * (1 - Math.exp(-dt * 8));
+      }
+    } else {
+      this.zoomGrab = null;
+      this.twoHandGrab = null;
+    }
     this.zoom += (this.zoomTarget - this.zoom) * (1 - Math.exp(-dt * 8));
 
     // 5. rotation. A hand in view drives it: twist (roll) turns the model, raise / lower tilts it — relative to where
@@ -244,7 +307,7 @@ class App {
       }
     }
     this.handRotating = handRot;
-    const rot = matMul(rotX(deg(def.tilt || 0) + this.pitch), rotY(this.spin + this.dragYaw));
+    const rot = matMul(rotX(clamp(deg(def.tilt || 0) + this.pitch + this.dragPitch, -1.2, 1.2)), rotY(this.spin + this.dragYaw));
 
     // 6. life: the heart beats (lub-dub), the lungs breathe; light pulses flow through them
     const life = formed ? smooth(0.5, 1.5, formT) : 0;
@@ -278,9 +341,11 @@ class App {
       this.cut.x += (this.cut.target - this.cut.x) * (1 - Math.exp(-dt * 10));
     }
 
+    const targetSpread = st.state === DISSOLVE && vis && !st.dissolveFade ? 0.8 + 0.65 * ctl.openness : 1.0;
+    this.spread += (targetSpread - this.spread) * (1 - Math.exp(-dt * 6));
     const kick = st.consumeKick() ? 1 : 0;                                // one-frame impulse, read exactly once
     const sel = this.sel >= 0 && formed ? this.sel : -100;
-    this.renderer.step({ dt, time: t, mode, formT, kick, rot, sphereR: 0.85, explode: this.explode, scale, exCenter, sel, pull: [0, 0, 0.5 * this.pullAmt] });
+    this.renderer.step({ dt, time: t, mode, formT, kick, rot, sphereR: 0.85, explode: this.explode, scale, exCenter, sel, pull: [0, 0, 0.5 * this.pullAmt], spread: this.spread });
 
     // 8. colour morph + per-part colours once a machine has formed
     const k = 1 - Math.exp(-dt * 4);
@@ -289,15 +354,33 @@ class App {
     this.tintMix += (tintT - this.tintMix) * (1 - Math.exp(-dt * 5));
     const alpha = st.alpha(t);
 
+    const ptScale = Math.sqrt(1 / Math.max(this.drawScale, 0.35));
     this.renderer.draw({
       projView: this.projView, globeMvp: mul4(this.projView, rotY4(0.1 * t)), color: this.color, tintMix: this.tintMix,
-      alpha, trails: this.trails, trailLen: 0.06, pointPx: this.canvas.height * 0.012 * Math.sqrt(this.zoom), gain: this.gain,
-      video: { has: this.hasVideo && this.camOn, dim: 0.65 }, sel, cutOn: this.cut.on && formed, cut: this.cut.x, flow: this.flow, time: t,
+      alpha, trails: this.trails, trailLen: 0.06, pointPx: this.canvas.height * 0.012 * Math.sqrt(this.zoom) * ptScale, gain: this.gain,
+      video: { has: this.hasVideo && this.camOn, dim: 0.65, mirror: this.cam?.facingMode !== 'environment' }, sel, cutOn: this.cut.on && formed, cut: this.cut.x, flow: this.flow, time: t,
+      drawCount: Math.round(CFG.n * this.drawScale),
     });
     this.drawOverlay(t, machine, formT, pointing);
     this.recorder.frame();
     this.frames++; this._fpsN++;
-    if (t - this._fpsT >= 1) { this.fps = this._fpsN / (t - this._fpsT); this._fpsN = 0; this._fpsT = t; }
+    if (t - this._fpsT >= 1) {
+      this.fps = this._fpsN / (t - this._fpsT);
+      this._fpsN = 0; this._fpsT = t;
+      if (!CFG.manual && this.frames > 60) {
+        if (this.fps < 42) {
+          this._lowFpsN++;
+          if (this._lowFpsN >= 2) {
+            if (this.trails) this.trails = false;
+            else this.drawScale = Math.max(IS_MOBILE ? 0.35 : 0.5, +(this.drawScale - 0.15).toFixed(2));
+            this._lowFpsN = 0;
+          }
+        } else {
+          this._lowFpsN = 0;
+          if (this.fps >= 55 && this.drawScale < 1) this.drawScale = Math.min(1, +(this.drawScale + 0.1).toFixed(2));
+        }
+      }
+    }
     if (++this.hudTick % 3 === 0 || CFG.manual) this.updateHud(t, formT);
   }
 
@@ -417,6 +500,7 @@ class App {
       else if (a.type === 'zoomOut') { this.zoomTarget = clamp(this.zoomTarget / 1.3, 0.5, 2.6); done.push('zoom out'); }
       else if (a.type === 'rotate') { this.toggle('autoRotate', 'bRotate'); done.push('rotate'); }
       else if (a.type === 'record') { this.toggleRecord(); done.push('record'); }
+      else if (a.type === 'reset') { this.zoomTarget = 1; this.spin = 0; this.pitch = 0; this.dragYaw = 0; done.push('reset'); }
       else if (a.type === 'describe') {
         const L = this.sel >= 0 && this.model?.labels[this.sel];
         this.say(L ? `${L.label}. ${L.info}.` : `${CATALOG[st.index].name}. ${CATALOG[st.index].fact || ''}`); done.push('describe');
@@ -433,15 +517,16 @@ class App {
       this.toast(ok ? '🎤 Listening: say “show me the heart”, “explode”, “next”, “quiz”…' : '🎤 Speech recognition is not available here: parts are still read aloud');
     }
     this.$('bVoice').classList.toggle('on', this.voiceOn);
+    this.$('bVoice').setAttribute('aria-pressed', String(this.voiceOn));
   }
 
   // ------------------------------------------------------------ cut-away + recording
-  toggleCut() { this.cut.on = !this.cut.on; this.$('bCut').classList.toggle('on', this.cut.on); this.toast(this.cut.on ? '✂ Cut-away: move your hand (or the mouse) left / right' : '✂ Cut-away off'); }
+  toggleCut() { this.cut.on = !this.cut.on; this.$('bCut').classList.toggle('on', this.cut.on); this.$('bCut').setAttribute('aria-pressed', String(this.cut.on)); this.toast(this.cut.on ? '✂ Cut-away: move your hand (or the mouse) left / right' : '✂ Cut-away off'); }
   async toggleRecord() {
     if (!Recorder.supported()) { this.toast('Recording is not supported in this browser'); return; }
-    if (!this.recorder.on) { this.recorder.start(); this.$('bRec').classList.add('on'); this.toast('⏺ Recording…'); return; }
+    if (!this.recorder.on) { this.recorder.start(); this.$('bRec').classList.add('on'); this.$('bRec').setAttribute('aria-pressed', 'true'); this.toast('⏺ Recording…'); return; }
     const blob = await this.recorder.stop();
-    this.$('bRec').classList.remove('on');
+    this.$('bRec').classList.remove('on'); this.$('bRec').setAttribute('aria-pressed', 'false');
     if (!blob) return;
     this.lastRecording = { size: blob.size, type: blob.type };
     const a = document.createElement('a');
@@ -520,7 +605,7 @@ class App {
       g.fillText('✂ cross-section', x, cy - rr * 1.1 - 8 * dpr); g.globalAlpha = 1;
     }
     if (!this.anchors.length) return;
-    const showAll = this.labelsOn && this.explode > 0.15;
+    const showAll = this.labelsOn && !this.quiz && this.explode > 0.15;
     const items = this.anchors.filter((a) => showAll || a.li === this.sel);
     if (!items.length) return;
     const alpha = showAll ? smooth(0.15, 0.45, this.explode) * smooth(0.6, 1.4, formT) : 1;
@@ -530,9 +615,12 @@ class App {
     const big = `600 ${12 * dpr}px ui-sans-serif, system-ui, "Segoe UI", sans-serif`, small = `400 ${10.5 * dpr}px ui-sans-serif, system-ui, "Segoe UI", sans-serif`;
     g.textBaseline = 'middle';
     const card = this.$('partCard'), cardBottom = card.hidden ? 0 : (card.getBoundingClientRect().bottom + 14) * dpr;
+    const panelRect = innerWidth > 820 ? this.$('panel')?.getBoundingClientRect() : null;
+    const trRect = document.querySelector('.top-right')?.getBoundingClientRect();
+    const rightTop = trRect ? (trRect.bottom + 14) * dpr : 110 * dpr;
     for (const side of [-1, 1]) {
       const col = items.filter((it) => it.side === side).sort((p, q) => p.py - q.py);
-      const gap = 31 * dpr, top = side > 0 ? Math.max(110 * dpr, cardBottom) : 110 * dpr;   // keep clear of the part card
+      const gap = 31 * dpr, top = side > 0 ? Math.max(rightTop, cardBottom) : 110 * dpr;
       col.forEach((it, i) => { it.ly = Math.max(it.py, i ? col[i - 1].ly + gap : top); });
       const over = col.length ? col[col.length - 1].ly - (H - 130 * dpr) : 0;
       if (over > 0) col.forEach((it) => { it.ly -= over; });
@@ -540,7 +628,8 @@ class App {
         const L = it.L, selected = it.li === this.sel, info = L.info;
         g.font = big; let tw = g.measureText(L.label).width;
         if (info) { g.font = small; tw = Math.max(tw, g.measureText(info).width); }
-        const lx = side > 0 ? Math.min(cx + rr + 24 * dpr, W - tw - 16 * dpr) : Math.max(cx - rr - 24 * dpr, tw + 16 * dpr);
+        const leftFloor = panelRect ? (panelRect.right + 16) * dpr + tw : tw + 16 * dpr;
+        const lx = side > 0 ? Math.min(cx + rr + 24 * dpr, W - tw - 16 * dpr) : Math.max(cx - rr - 24 * dpr, leftFloor);
         const a = selected ? 1 : this.sel >= 0 ? alpha * 0.45 : alpha;
         g.globalAlpha = a * 0.6; g.strokeStyle = rgbCss(L.color); g.lineWidth = (selected ? 2 : 1) * dpr;
         g.beginPath(); g.moveTo(it.px, it.py); g.lineTo(lx - side * 6 * dpr, it.ly); g.lineTo(lx, it.ly); g.stroke();
@@ -562,6 +651,7 @@ class App {
     for (const c of CATEGORIES) {
       const b = document.createElement('button');
       b.className = 'tab'; b.textContent = `${c} · ${CATALOG.filter((d) => d.category === c).length}`; b.dataset.cat = c;
+      b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', 'catChips'); b.setAttribute('aria-selected', 'false');
       b.addEventListener('click', () => this.showCategory(c));
       tabs.appendChild(b); this.tabs[c] = b;
     }
@@ -576,19 +666,27 @@ class App {
   }
   showCategory(c) {
     this.activeCat = c;
-    for (const [k, b] of Object.entries(this.tabs)) b.classList.toggle('active', k === c);
+    for (const [k, b] of Object.entries(this.tabs)) {
+      const on = k === c;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    }
     this.chips.forEach((b) => { b.hidden = b.dataset.cat !== c; });
   }
 
   guideItems(machine) {
     return [
-      ['snap', '🫰', '<b>Snap</b> — summon particles / dissolve'],
-      ['fist', '✊', machine ? '<b>Fist</b> — put it together' : '<b>Fist</b> — form the wonder'],
-      ['open', '✋', machine ? '<b>Open slowly</b> — explode it, see inside' : '<b>Open hand</b> — morph to the next wonder'],
-      ['twist', '🔄', '<b>Twist / raise hand</b> — rotate & tilt it'],
-      ...(machine ? [['point', '☝', '<b>Point</b> at a part to learn it · <b>pinch</b> 🤏 pulls it out']] : []),
+      ['snap', '🫰', '<b>Snap</b> — summon / dismiss particles'],
+      ['fist', '✊', '<b>Closed fist</b> — form &amp; assemble model'],
+      ['open', '✋', '<b>Open palm</b> — dissolve into swirling cloud'],
+      ['twist', '🖐️', '<b>Twist hand</b> — rotate &amp; tilt model'],
+      ['swipe', '👋', '<b>Swipe hand</b> — prev / next model'],
+      ['thumbs', '👍', '<b>Thumbs up</b> — toggle auto-rotate'],
+      ['horns', '🤘', '<b>Horns</b> — toggle cross-section slice'],
+      ...(machine ? [['point', '☝', '<b>Point</b> at part · <b>pinch</b> 🤏 pull it out']] : []),
       ['zoom', '🙌', '<b>Two hands</b> apart / together — zoom'],
-      ['peace', '✌', '<b>Peace</b> — jump to the next model'],
+      ['steer', '👐', '<b>Two hands tilt</b> — 3D steering · <b>clap</b> 👏 assemble'],
+      ['peace', '✌', '<b>Peace</b> — jump to next model'],
     ];
   }
 
@@ -604,7 +702,6 @@ class App {
     if (this.lastIndexShown !== st.index) {
       this.lastIndexShown = st.index;
       $('cat').textContent = def.category; $('name').textContent = def.name; $('fact').textContent = def.fact || '';
-      $('bigTitle').querySelector('.t').textContent = def.name; $('bigTitle').querySelector('.s').textContent = def.fact || '';
       $('explodeBox').hidden = !isM;
       this.chips.forEach((c, i) => c.classList.toggle('active', i === st.index));
       if (this.activeCat !== def.category) this.showCategory(def.category);
@@ -620,13 +717,13 @@ class App {
     $('openBar').style.width = `${Math.round(op * 100)}%`; $('openPct').textContent = `${Math.round(op * 100)}%`;
     $('explodePct').textContent = `${Math.round(this.explode * 100)}%`;
     if (!this.sliderActive) $('explodeSlider').value = Math.round(this.explode * 100);
-    const hot = st.state === IDLE || st.state === DISSOLVE ? 'snap' : st.state === SPHERE ? 'fist' : 'open';
+    const hot = st.state === IDLE ? 'snap' : st.state === SPHERE || st.state === DISSOLVE ? 'fist' : 'open';
     const gk = `${isM}|${hot}`;
     if (this.guideKey !== gk) {
       this.guideKey = gk;
       $('guide').innerHTML = this.guideItems(isM).map(([k, e, txt]) => `<li class="${k === hot || (['peace', 'twist', 'point'].includes(k) && st.state === FORMED) ? 'hot' : ''}"><span class="e">${e}</span><span>${txt}</span></li>`).join('');
     }
-    $('bigTitle').classList.toggle('show', st.state === FORMED && formT > 0.8 && this.uploaded === st.index && this.explode < 0.15 && this.sel < 0 && !this.quiz);
+    $('idleHint').hidden = st.state !== IDLE || !$('start').hidden;
     // part card
     const card = $('partCard'), L = this.sel >= 0 && this.model?.labels[this.sel];
     card.hidden = !(L && st.state === FORMED && !this.quiz);
@@ -655,10 +752,10 @@ class App {
     for (const e of st.events.splice(0)) {
       const name = CATALOG[st.index].name;
       if (e === 'snap') this.toast('🫰 Snap! Particles summoned');
-      else if (e === 'form') this.toast(isM ? `✊ Assembling: ${name}` : `✊ Forming ${name}`);
+      else if (e === 'form') this.toast(`✊ Forming: ${name}`);
       else if (e === 'next') this.toast(`✌ Next: ${name}`);
       else if (e === 'select') this.toast(`→ ${name}`);
-      else if (e === 'dissolve') this.toast('💥 Dissolved');
+      else if (e === 'dissolve') this.toast(st.dissolveFade ? '💥 Dismissing particles' : '✋ Dissolving particles');
     }
   }
 
@@ -691,9 +788,9 @@ class App {
       else if (k === 'e') this.manualExplode = this.manualExplode > 0.5 ? 0 : 1;
       else if (k === 'arrowup' || k === ']') { e.preventDefault(); this.manualExplode = clamp(this.manualExplode + 0.1, 0, 1); }
       else if (k === 'arrowdown' || k === '[') { e.preventDefault(); this.manualExplode = clamp(this.manualExplode - 0.1, 0, 1); }
-      else if (k === '+' || k === '=') this.zoomTarget = clamp(this.zoomTarget * 1.15, 0.5, 2.6);
-      else if (k === '-' || k === '_') this.zoomTarget = clamp(this.zoomTarget / 1.15, 0.5, 2.6);
-      else if (k === '0') this.zoomTarget = 1;
+      else if (k === '+' || k === '=' || e.code === 'NumpadAdd') this.zoomTarget = clamp(this.zoomTarget * 1.15, 0.5, 2.6);
+      else if (k === '-' || k === '_' || e.code === 'NumpadSubtract') this.zoomTarget = clamp(this.zoomTarget / 1.15, 0.5, 2.6);
+      else if (k === '0' || k === 'home') { this.zoomTarget = 1; this.spin = 0; this.pitch = 0; this.dragYaw = 0; }
       else if (k === 'x') this.toggleCut();
       else if (k === ',') this.cut.target = clamp(this.cut.target - 0.1, -1.25, 1.25);
       else if (k === '.') this.cut.target = clamp(this.cut.target + 0.1, -1.25, 1.25);
@@ -701,33 +798,42 @@ class App {
       else if (k === 'm') this.toggleVoice();
       else if (k === 'k') this.toggleRecord();
       else if (k === 'i') this.voiceCommand('what is this');
-      else if (k === 'escape') { if (this.quiz) this.stopQuiz(); this.deselect(); }
+      else if (k === 'escape') { if (this.quiz) this.stopQuiz(); this.deselect(); if (!$('help').hidden) this.toggleHelp(false); }
       else if (k === 'r') this.toggle('autoRotate', 'bRotate');
-      else if (k === 'g') { this.toggle('handRotate', 'bHandRot'); this.toast(`🔄 Hand rotation ${this.handRotate ? 'on' : 'off'}`); }
+      else if (k === 'g') { this.toggle('handRotate', 'bHandRot'); this.toast(`🖐️ Hand rotation ${this.handRotate ? 'on' : 'off'}`); }
       else if (k === 'l') this.toggle('labelsOn', 'bLabels');
       else if (k === 't') this.trails = !this.trails;
       else if (k === 'c') this.toggleCamera();
       else if (k === 'd') this.toggleDemo();
-      else if (k === 'h' || k === '?') $('help').hidden = !$('help').hidden;
+      else if (k === 'h' || k === '?') this.toggleHelp();
     });
     $('bSnap').onclick = () => { this.stopDemo(); ctl.keySnap(now()); };
     $('bForm').onclick = () => { this.stopDemo(); ctl.keyPose(FIST, now()); };
-    $('bOpen').onclick = () => {
-      this.stopDemo();
-      if (isMachine(ctl.state.index) && ctl.state.state === FORMED) this.manualExplode = this.manualExplode > 0.5 ? 0 : 1;
-      else ctl.keyPose(OPEN, now());
-    };
+    $('bOpen').onclick = () => { this.stopDemo(); ctl.keyPose(OPEN, now()); };
     $('bNext').onclick = () => { this.stopDemo(); ctl.keyPose(PEACE, now()); };
     $('bLabels').onclick = () => this.toggle('labelsOn', 'bLabels');
     $('bRotate').onclick = () => this.toggle('autoRotate', 'bRotate');
     $('bHandRot').onclick = () => this.toggle('handRotate', 'bHandRot');
     $('bCam').onclick = () => this.toggleCamera();
+    $('bCamFlip').onclick = () => this.flipCamera();
     $('bDemo').onclick = () => this.toggleDemo();
     $('bCut').onclick = () => this.toggleCut();
     $('bQuiz').onclick = () => { if (this.quiz) this.stopQuiz(); else this.startQuiz(); };
     $('bVoice').onclick = () => this.toggleVoice();
     $('bRec').onclick = () => this.toggleRecord();
-    $('bHelp').onclick = () => { $('help').hidden = !$('help').hidden; };
+    $('bFullscreen').onclick = () => this.toggleFullscreen();
+    $('bHelp').onclick = () => this.toggleHelp();
+    $('helpClose').onclick = () => this.toggleHelp(false);
+    $('panelToggle').onclick = () => {
+      const p = $('panel'), collapsed = p.classList.toggle('collapsed');
+      $('panelToggle').textContent = collapsed ? '▴' : '▾';
+      $('panelToggle').setAttribute('aria-expanded', String(!collapsed));
+    };
+    addEventListener('fullscreenchange', () => {
+      const on = !!document.fullscreenElement;
+      $('bFullscreen').classList.toggle('on', on);
+      $('bFullscreen').setAttribute('aria-pressed', String(on));
+    });
     $('partClose').onclick = () => this.deselect();
     $('partPull').onclick = () => { if (this.sel >= 0) this.pulled = !this.pulled; };
     $('partSpeak').onclick = () => { const L = this.model?.labels[this.sel]; if (L) { this.spoken.push(`${L.label}. ${L.info}.`); speak(`${L.label}. ${L.info}.`); } };
@@ -740,49 +846,119 @@ class App {
       if (e.ctrlKey || !isMachine(ctl.state.index)) this.zoomTarget = clamp(this.zoomTarget * (e.deltaY < 0 ? 1.1 : 1 / 1.1), 0.5, 2.6);
       else this.manualExplode = clamp(this.manualExplode - Math.sign(e.deltaY) * 0.08, 0, 1);
     }, { passive: false });
-    let drag = null;
+    const pointers = new Map();
+    let drag = null, pinch0 = null;
     const px = (e) => [e.clientX * CFG.dpr, e.clientY * CFG.dpr];
-    this.canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, yaw: this.dragYaw, moved: false }; this.canvas.setPointerCapture(e.pointerId); });
+    const pinchDist = () => {
+      const [a, b] = [...pointers.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    this.canvas.addEventListener('pointerdown', (e) => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { this.canvas.setPointerCapture(e.pointerId); } catch {}
+      if (pointers.size === 1) {
+        drag = { x: e.clientX, y: e.clientY, yaw: this.dragYaw, pitch: this.dragPitch, moved: false };
+        pinch0 = null;
+      } else if (pointers.size === 2) {
+        drag = null;
+        pinch0 = { dist: Math.max(pinchDist(), 10), zoom: this.zoomTarget };
+      }
+    });
     this.canvas.addEventListener('pointermove', (e) => {
-      if (drag) { if (Math.abs(e.clientX - drag.x) > 4) drag.moved = true; this.dragYaw = drag.yaw + (e.clientX - drag.x) * 0.008; }
-      else if (this.cut.on && !this.ctl.handVisible(this.t)) {
+      if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2 && pinch0) {
+        this.zoomTarget = clamp((pinch0.zoom * pinchDist()) / pinch0.dist, 0.5, 2.6);
+      } else if (drag && pointers.size === 1) {
+        if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
+        this.dragYaw = drag.yaw + (e.clientX - drag.x) * 0.008;
+        this.dragPitch = clamp(drag.pitch + (e.clientY - drag.y) * 0.006, -0.75, 0.75);
+      } else if (!pointers.size && this.cut.on && !this.ctl.handVisible(this.t)) {
         const c0 = project(this.projView, [0, 0, 0]), rr = this.globeRadiusPx();
         this.cut.target = clamp((px(e)[0] - (c0[0] * 0.5 + 0.5) * this.overlay.width) / rr, -1.25, 1.25);
       }
     });
-    this.canvas.addEventListener('pointerup', (e) => {
-      if (drag && !drag.moved && this.anchors.length) {             // click = pick the nearest part
-        const [x, y] = px(e), li = this.nearestAnchor(x, y, 70 * CFG.dpr);
+    const endPointer = (e) => {
+      const wasSingle = pointers.size === 1 && drag;
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinch0 = null;
+      if (wasSingle && !drag.moved && this.anchors.length) {
+        const [x, y] = px(e), li = this.nearestAnchor(x, y, (e.pointerType === 'touch' ? 95 : 70) * CFG.dpr);
         if (li >= 0) this.selectPart(li, 'click'); else if (!this.quiz) this.deselect();
       }
-      drag = null;
-    });
+      if (pointers.size === 0) drag = null;
+    };
+    this.canvas.addEventListener('pointerup', endPointer);
+    this.canvas.addEventListener('pointercancel', endPointer);
   }
 
-  toggle(prop, btn) { this[prop] = !this[prop]; this.$(btn).classList.toggle('on', this[prop]); }
+  toggle(prop, btn) {
+    this[prop] = !this[prop];
+    const el = this.$(btn);
+    el.classList.toggle('on', this[prop]);
+    el.setAttribute('aria-pressed', String(this[prop]));
+  }
+  toggleHelp(force) {
+    const h = this.$('help'), open = force !== undefined ? force : h.hidden;
+    h.hidden = !open;
+    this.$('bHelp').classList.toggle('on', open);
+    this.$('bHelp').setAttribute('aria-pressed', String(open));
+  }
+  async toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { this.toast('Fullscreen is unavailable in this window'); }
+  }
 
   async startCamera() {
+    if (this._camStarting) return false;
+    this._camStarting = true;
     const msg = this.$('startMsg');
     try {
-      this.cam = this.cam || new HandCamera(this.video);
+      this.cam = this.cam || new HandCamera(this.video, {
+        facingMode: this.camFacing,
+        mobile: IS_MOBILE,
+        onEnded: () => this.onCameraEnded(),
+      });
       await this.cam.start((s) => { msg.textContent = s; if (s) this.toast(s); });
-      this.camOn = true; this.$('bCam').classList.add('on');
-      this.toast('📷 Camera on — snap your fingers!');
+      this.camOn = true; this.$('bCam').classList.add('on'); this.$('bCam').setAttribute('aria-pressed', 'true');
+      this.$('bCamFlip').hidden = false;
+      this.toast('📷 Camera on — open palm to dissolve, fist to form');
       return true;
     } catch (e) {
       console.error(e);
-      const text = e.name === 'NotAllowedError' ? 'Camera permission was denied — you can still use the keyboard, mouse and demo.'
-        : e.name === 'NotFoundError' ? 'No camera found — you can still use the keyboard, mouse and demo.' : `Camera error: ${e.message}`;
+      const text = e.name === 'NotAllowedError' ? 'Camera permission was denied — you can still use touch, keyboard, mouse and demo.'
+        : e.name === 'NotFoundError' ? 'No camera found — you can still use touch, keyboard, mouse and demo.' : `Camera error: ${e.message}`;
       msg.textContent = text; this.toast(text);
       this.cam?.stop(); this.cam = null; this.camOn = false;
+      this.$('bCamFlip').hidden = true;
       return false;
+    } finally {
+      this._camStarting = false;
     }
   }
-  stopCamera() { this.cam?.stop(); this.cam = null; this.camOn = false; this.hasVideo = false; this.$('bCam').classList.remove('on'); this.toast('Camera off'); }
+  onCameraEnded() {
+    this.cam = null; this.camOn = false; this.hasVideo = false;
+    this.$('bCam').classList.remove('on'); this.$('bCam').setAttribute('aria-pressed', 'false');
+    this.$('bCamFlip').hidden = true;
+    this.toast('📷 Camera disconnected');
+  }
+  async flipCamera() {
+    if (!this.camOn || this._camStarting) return;
+    this.camFacing = this.camFacing === 'user' ? 'environment' : 'user';
+    this.stopCamera();
+    await this.startCamera();
+  }
+  stopCamera() {
+    this.cam?.stop(); this.cam = null; this.camOn = false; this.hasVideo = false;
+    this.$('bCam').classList.remove('on'); this.$('bCam').setAttribute('aria-pressed', 'false');
+    this.$('bCamFlip').hidden = true;
+    this.toast('Camera off');
+  }
   toggleCamera() { if (this.camOn) this.stopCamera(); else this.startCamera(); }
 
-  toggleDemo() { if (this.demo) this.stopDemo(); else { this.demo = new Demo(this); this.$('bDemo').classList.add('on'); this.toast('▶ Demo — synthetic hand'); } }
-  stopDemo() { if (!this.demo) return; this.demo = null; this.demoHand = undefined; this.$('bDemo').classList.remove('on'); this.ctl.onHands([], this.t); }
+  toggleDemo() { if (this.demo) this.stopDemo(); else { this.demo = new Demo(this); this.$('bDemo').classList.add('on'); this.$('bDemo').setAttribute('aria-pressed', 'true'); this.toast('▶ Demo — synthetic hand'); } }
+  stopDemo() { if (!this.demo) return; this.demo = null; this.demoHand = undefined; this.$('bDemo').classList.remove('on'); this.$('bDemo').setAttribute('aria-pressed', 'false'); this.ctl.onHands([], this.t); }
 
   // ------------------------------------------------------------ deterministic stepping (tests)
   setHand(h, h2) {
@@ -812,9 +988,10 @@ function boot() {
     return;
   }
   const start = document.getElementById('start');
+  const summonIfIdle = () => { if (app.ctl.state.state === IDLE) app.ctl.keySnap(app.t); };
   const hideStart = () => { start.hidden = true; };
-  document.getElementById('bStartCam').onclick = async () => { if (await app.startCamera()) hideStart(); };
-  document.getElementById('bStartNoCam').onclick = () => { hideStart(); app.toast('Keyboard: Space = snap · F = fist · O = open · E = explode · D = demo · H = help'); };
+  document.getElementById('bStartCam').onclick = async () => { if (await app.startCamera()) { hideStart(); summonIfIdle(); } };
+  document.getElementById('bStartNoCam').onclick = () => { hideStart(); app.toast('Space = snap · F = fist · O = open · E = explode · D = demo · H = help'); };
   if (CFG.autostart === 'camera') { hideStart(); app.startCamera(); }
   else if (CFG.autostart === 'nocamera' || CFG.manual) hideStart();
 

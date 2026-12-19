@@ -41,8 +41,13 @@ export function stepParticle(pos, vel, target, seed, offset, u, group = -1) {
     if (Math.abs(group - (u.sel ?? -100)) < 0.5) for (let i = 0; i < 3; i++) tgt[i] += (u.pull ?? [0, 0, 0])[i];
     acc = [0, 1, 2].map((i) => k * (tgt[i] - p[i]) - 2 * Math.sqrt(k) * v[i] + (1 - e) * (tang[i] * SWIRL - v[i] * DAMP));
   } else {
-    const q = [p[0] * 0.5 + seed[0], p[1] * 0.5 + seed[1], p[2] * 0.5 + seed[2]], ql = Math.hypot(...q) + 1e-12;
-    acc = [0, 1, 2].map((k) => (q[k] / ql) * OUT_ACC + tang[k] * 0.8 - v[k] * 0.3);
+    const spread = Math.max(u.spread ?? 1.0, 0.2);
+    const hx = target[0] + seed[0] * 0.45 + 1e-4, hy = target[1] + seed[1] * 0.45 + 1e-4, hz = target[2] + seed[2] * 0.45 + 1e-4;
+    const hl = Math.hypot(hx, hy, hz) + 1e-12;
+    const hr = (1.45 + 0.95 * seed[3]) * spread;
+    const home = [(hx / hl) * hr, (hy / hl) * hr, (hz / hl) * hr];
+    const swirl = [p[2] * 0.65, 0, -p[0] * 0.65];
+    acc = [0, 1, 2].map((k) => (home[k] - p[k]) * 2.2 + tang[k] * 1.1 + swirl[k] - v[k] * 1.6);
   }
   v = [0, 1, 2].map((k) => v[k] + acc[k] * dt);
   p = [0, 1, 2].map((k) => p[k] + v[k] * dt);

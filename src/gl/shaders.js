@@ -22,6 +22,7 @@ uniform float u_scale;     // zoom-out that keeps the exploded view on screen
 uniform vec3  u_excenter;  // centre of the fully exploded cloud
 uniform float u_sel;       // selected part id (-100 = none)
 uniform vec3  u_pull;      // world-space pull applied to the selected part (pinch = pull it out toward you)
+uniform float u_spread;    // spatial expansion multiplier for dissolve (default 1.0)
 
 out vec3 out_pos;
 out vec3 out_vel;
@@ -75,8 +76,10 @@ void main() {
     vec3 tgt = u_rot * ((in_target + in_offset.xyz * s - u_excenter * u_explode) * u_scale);
     if (abs(in_group - u_sel) < 0.5) tgt += u_pull;
     acc = k * (tgt - p) - 2.0 * sqrt(k) * v + (1.0 - e) * (tang * SWIRL - v * DAMP);
-  } else {                                   // dissolve: blow outward
-    acc = normalize(p * 0.5 + in_seed.xyz) * OUT_ACC + tang * 0.8 - v * 0.3;
+  } else {                                   // dissolve: organic vortex + curl turbulence + bounded expansion
+    vec3 home = normalize(in_target + in_seed.xyz * 0.45 + vec3(1e-4)) * (1.45 + 0.95 * in_seed.w) * max(u_spread, 0.2);
+    vec3 swirl = cross(vec3(0.0, 1.0, 0.0), p) * 0.65;
+    acc = (home - p) * 2.2 + tang * 1.1 + swirl - v * 1.6;
   }
   if (u_mode != 0) {
     v += acc * dt;
@@ -112,14 +115,15 @@ out float v_a;
 void main() {
   if (u_cut_on > 0.5 && in_pos.x > u_cut) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; v_col = vec3(0.0); v_a = 0.0; return; }
   gl_Position = u_mvp * vec4(in_pos, 1.0);
-  gl_PointSize = clamp(u_point_px / gl_Position.w, 1.0, 12.0);
+  gl_PointSize = clamp(u_point_px / max(gl_Position.w, 0.2), 1.2, 11.0);
   float speed = length(in_vel);
   vec3 base = mix(u_color, in_tint, u_tint_mix);
-  if (u_sel > -50.0) base *= abs(in_group - u_sel) < 0.5 ? 1.8 : 0.25;
+  if (u_sel > -50.0) base *= abs(in_group - u_sel) < 0.5 ? 1.85 : 0.22;
   base *= 1.0 + u_flow * 1.6 * pow(max(0.0, sin(in_pos.y * 9.0 - u_time * 5.0)), 14.0);
-  float edge = u_cut_on * (1.0 - smoothstep(0.0, 0.03, u_cut - in_pos.x));      // glowing cross-section face
-  base = mix(base, vec3(1.0), edge * 0.7) * (1.0 + edge);
-  v_col = mix(base, vec3(1.0), clamp(speed * 0.18, 0.0, 0.75));   // fast = hotter / whiter
+  float edge = u_cut_on * (1.0 - smoothstep(0.0, 0.035, u_cut - in_pos.x));     // glowing cross-section scan plane
+  base = mix(base, vec3(0.85, 0.97, 1.0), edge * 0.75) * (1.0 + edge * 1.1);
+  float depthFade = clamp(1.15 - (gl_Position.w - 2.5) * 0.08, 0.55, 1.15);
+  v_col = mix(base, vec3(1.0), clamp(speed * 0.16, 0.0, 0.72)) * depthFade;
   v_a = u_alpha;
 }`;
 
@@ -133,7 +137,7 @@ void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float d2 = dot(c, c);
   if (d2 > 1.0) discard;
-  float glow = exp(-d2 * 4.0) * 0.8 + exp(-d2 * 18.0) * 0.6;       // soft halo + hot core
+  float glow = exp(-d2 * 4.5) * 0.72 + exp(-d2 * 22.0) * 0.68;       // soft halo + crisp hot core
   f_color = vec4(v_col * glow * v_a * u_gain, 1.0);                  // additive blend (ONE, ONE)
 }`;
 
@@ -208,7 +212,7 @@ void main() {
   vec2 uv = (v_uv - 0.5) * u_uv_scale + 0.5;
   if (u_mirror > 0.5) uv.x = 1.0 - uv.x;
   vec3 cam = texture(u_tex, uv).rgb * u_dim;
-  vec2 q = v_uv - vec2(0.62, 0.5);
-  vec3 bg = vec3(0.012, 0.016, 0.03) + vec3(0.03, 0.045, 0.08) * exp(-dot(q, q) * 3.0);   // no camera: deep-space gradient
+  vec2 q = v_uv - vec2(0.56, 0.5);
+  vec3 bg = vec3(0.008, 0.011, 0.022) + vec3(0.024, 0.038, 0.07) * exp(-dot(q, q) * 3.2);   // deep cinematic space gradient
   f_color = vec4(mix(bg, cam, u_has_tex), 1.0);
 }`;

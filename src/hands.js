@@ -5,8 +5,11 @@ const WASM = 'node_modules/@mediapipe/tasks-vision/wasm';
 const MODEL = 'models/hand_landmarker.task';
 
 export class HandCamera {
-  constructor(video) {
+  constructor(video, { facingMode = 'user', mobile = false, onEnded = null } = {}) {
     this.video = video;
+    this.facingMode = facingMode;
+    this.mobile = mobile;
+    this.onEnded = onEnded;
     this.landmarker = null;
     this.stream = null;
     this.running = false;
@@ -23,7 +26,24 @@ export class HandCamera {
   async start(onStatus = () => {}) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot access a camera (getUserMedia missing — use https or localhost).');
     onStatus('Requesting camera…');
-    this.stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user', frameRate: { ideal: 30 } }, audio: false });
+    const videoConstraints = {
+      width: { ideal: this.mobile ? 640 : 1280 },
+      height: { ideal: this.mobile ? 480 : 720 },
+      facingMode: { ideal: this.facingMode },
+      frameRate: { ideal: this.mobile ? 24 : 30 },
+    };
+    this.stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    const track = this.stream.getVideoTracks()[0];
+    if (track) {
+      const settings = track.getSettings?.();
+      if (settings?.facingMode) this.facingMode = settings.facingMode;
+      track.addEventListener('ended', () => {
+        if (this.running) {
+          this.stop();
+          this.onEnded?.();
+        }
+      });
+    }
     this.video.srcObject = this.stream;
     this.video.muted = true; this.video.playsInline = true;
     await this.video.play();
@@ -41,7 +61,7 @@ export class HandCamera {
     onStatus('');
   }
 
-  /** Returns undefined when there is no new camera frame, else a list of hands (mirrored, selfie view), possibly empty. */
+  /** Returns undefined when there is no new camera frame, else a list of hands (mirrored in selfie view), possibly empty. */
   poll() {
     const v = this.video;
     if (!this.running || v.readyState < 2 || v.currentTime === this.lastVideoTime) return undefined;
@@ -55,14 +75,19 @@ export class HandCamera {
     this.frames++; this._n++;
     const now = performance.now();
     if (now - this._t > 1000) { this.fps = (this._n * 1000) / (now - this._t); this._n = 0; this._t = now; }
-    return (res.landmarks || []).map((lm) => lm.map((p) => [1 - p.x, p.y]));   // mirror x: selfie view
+    const mirror = this.facingMode !== 'environment';
+    return (res.landmarks || []).map((lm) => lm.map((p) => [mirror ? 1 - p.x : p.x, p.y]));
   }
 
   stop() {
     this.running = false;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
-    this.landmarker?.close?.();
+    if (this.video) {
+      try { this.video.pause(); } catch {}
+      this.video.srcObject = null;
+    }
+    try { this.landmarker?.close?.(); } catch {}
     this.landmarker = null;
   }
 }

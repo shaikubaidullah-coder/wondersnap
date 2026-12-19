@@ -50,6 +50,7 @@ export function parseCommand(text, catalog, labels = []) {
   if (has('zoom out', 'smaller', 'further')) acts.push({ type: 'zoomOut' });
   if (has('rotate', 'spin')) acts.push({ type: 'rotate' });
   if (has('record', 'recording')) acts.push({ type: 'record' });
+  if (has('reset', 'center', 'home')) acts.push({ type: 'reset' });
   return acts;
 }
 
@@ -77,11 +78,16 @@ export class Voice {
 /** Read text aloud (Speech Synthesis). Returns false when the browser has no voice output. */
 export function speak(text) {
   if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.02; u.pitch = 1.0;
-  window.speechSynthesis.speak(u);
-  return true;
+  try {
+    if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02; u.pitch = 1.0;
+    window.speechSynthesis.speak(u);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Records the particle canvas + overlay (labels, hand skeleton) into a WebM video. */

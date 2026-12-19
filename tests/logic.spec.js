@@ -240,7 +240,7 @@ test('snap detector: real sequences fire exactly when they should', async ({ pag
   expect(r).toEqual({ clean: 1, blur: 1, held: 0, slow: 0, cooldown: 1, fistOpen: 0, fistOpenBlur: 0, handOpeningForExplode: 0 });
 });
 
-test('state machine: original story, wrap-around, machines explode instead of skipping, peace = next', async ({ page }) => {
+test('state machine: snap -> sphere, fist -> formed, open -> dissolve (reversible), peace -> next', async ({ page }) => {
   const r = await page.evaluate(async () => {
     const S = await import('/src/logic/state.js');
     const log = [];
@@ -252,22 +252,22 @@ test('state machine: original story, wrap-around, machines explode instead of sk
     s.update('open', false, false, 0.3); log.push(s.consumeKick());
     s.update('fist', true, false, 1.0); log.push(s.state, s.index, s.formT(1.5));
     s.targetDirty = false;
-    s.update('open', true, false, 2.0); log.push(s.state, s.index, s.targetDirty, s.alpha(2.01));
+    s.update('open', true, false, 2.0); log.push(s.state, s.index, s.targetDirty, s.alpha(2.01) > 0.7);
     s.update('fist', true, false, 3.0); log.push(s.state, s.index);
     s.update(null, false, true, 4.0); log.push(s.state, +s.alpha(4.6).toFixed(2));
     s.update(null, false, false, 5.3); log.push(s.state);
     s.update(null, false, true, 6.0); log.push(s.state, s.index);                   // keeps its place
     const w = new S.WonderState(3); w.update(null, false, true, 0);
-    for (let i = 0; i < 7; i++) { w.update('fist', true, false, 2 * i + 1); w.update('open', true, false, 2 * i + 2); }
+    for (let i = 0; i < 7; i++) { w.update('fist', true, false, 2 * i + 1); w.update('peace', true, false, 2 * i + 2); }
     const m = new S.WonderState(4, (i) => i === 2, 2); m.update(null, false, true, 0); m.update('fist', true, false, 1);
-    m.update('open', true, false, 2); const machineOpen = [m.state, m.index];         // machine: open = explode, no skip
+    m.update('open', true, false, 2); const machineOpen = [m.state, m.index];         // open palm dissolves
     m.update('peace', true, false, 3); const machinePeace = [m.state, m.index];
     return { log, wrap: w.index, machineOpen, machinePeace };
   });
-  expect(r.log).toEqual(['idle', 0, 'idle', 'sphere', true, true, 1, false, 'formed', 0, 0.5, 'sphere', 1, true, 1,
-    'formed', 1, 'dissolve', 0.5, 'idle', 'sphere', 1]);
+  expect(r.log).toEqual(['idle', 0, 'idle', 'sphere', true, true, 1, false, 'formed', 0, 0.5, 'dissolve', 0, false, true,
+    'formed', 0, 'dissolve', 0.5, 'idle', 'sphere', 0]);
   expect(r.wrap).toBe(7 % 3);
-  expect(r.machineOpen).toEqual(['formed', 2]);
+  expect(r.machineOpen).toEqual(['dissolve', 2]);
   expect(r.machinePeace).toEqual(['sphere', 3]);
 });
 
@@ -287,7 +287,7 @@ test('controller: story from landmarks, kick survives the render tick, dissolve 
     const k = new Controller(8); k.keySnap(1.0); k.tick(1.01);
     const kick = [k.state.consumeKick(), k.state.consumeKick()];
     const d = new Controller(8); d.keySnap(0); d.keySnap(1); const dis = d.state.state; d.tick(2.5);
-    // machine: opening the hand only changes openness, the model stays formed
+    // machine: open palm dissolves, fist re-forms, openness is tracked continuously
     const m = new Controller(4, () => true);
     let tm = feed(m, [...rep('snap_pressed', 4), ...rep('snap_released', 2), ...rep('fist', 10)], 0);
     const op = [];
@@ -295,10 +295,10 @@ test('controller: story from landmarks, kick survives the render tick, dissolve 
     feed(m, rep('open', 10), tm);
     return { out, kick, dis, after: d.state.state, machine: [m.state.state, m.state.index], op };
   });
-  expect(r.out).toEqual(['idle', 'sphere', 'formed', 0, 'sphere', 1, 'formed']);
+  expect(r.out).toEqual(['idle', 'sphere', 'formed', 0, 'dissolve', 0, 'formed']);
   expect(r.kick).toEqual([true, false]);
   expect([r.dis, r.after]).toEqual(['dissolve', 'idle']);
-  expect(r.machine).toEqual(['formed', 0]);
+  expect(r.machine).toEqual(['dissolve', 0]);
   expect(r.op[0]).toBeLessThan(0.05); expect(r.op[20]).toBeGreaterThan(0.95);
 });
 

@@ -92,7 +92,7 @@ export class Renderer {
 
     this.tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, 1, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0]));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     this.texSize = [1, 1];
   }
@@ -131,11 +131,16 @@ export class Renderer {
   }
 
   uploadVideo(video) {
-    const gl = this.gl;
+    const gl = this.gl, w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
-    this.texSize = [video.videoWidth, video.videoHeight];
+    if (this.texSize[0] === w && this.texSize[1] === h) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      this.texSize = [w, h];
+    }
   }
 
   /** One physics step on the GPU (transform feedback). u: { dt, time, mode, formT, kick, rot, sphereR, explode, scale, exCenter } */
@@ -145,7 +150,7 @@ export class Renderer {
     this.f1(P, 'u_dt', u.dt); this.f1(P, 'u_time', u.time); this.i1(P, 'u_mode', u.mode); this.f1(P, 'u_form_t', u.formT);
     this.f1(P, 'u_kick', u.kick); this.m3(P, 'u_rot', mat3Col(u.rot)); this.f1(P, 'u_sphere_r', u.sphereR ?? 0.85);
     this.f1(P, 'u_explode', u.explode ?? 0); this.f1(P, 'u_scale', u.scale ?? 1); this.v3(P, 'u_excenter', u.exCenter ?? [0, 0, 0]);
-    this.f1(P, 'u_sel', u.sel ?? -100); this.v3(P, 'u_pull', u.pull ?? [0, 0, 0]);
+    this.f1(P, 'u_sel', u.sel ?? -100); this.v3(P, 'u_pull', u.pull ?? [0, 0, 0]); this.f1(P, 'u_spread', u.spread ?? 1.0);
     // WebGL forbids a buffer being bound to TRANSFORM_FEEDBACK_BUFFER and any other target at once
     // (INVALID_OPERATION, and every later step silently does nothing) — so drop the generic binding first.
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -185,13 +190,14 @@ export class Renderer {
     this.m4(L, 'u_mvp', d.globeMvp); this.v3(L, 'u_color', d.globeColor ?? d.color); this.f1(L, 'u_alpha', 0.12 * d.alpha);
     gl.bindVertexArray(this.vGlobe); gl.drawArrays(gl.LINES, 0, this.globeCount);
 
+    const count = Math.min(this.n, d.drawCount ?? this.n);
     if (d.trails) {
       const T = this.pTrails;
       gl.useProgram(T.p);
       this.m4(T, 'u_mvp', d.projView); this.v3(T, 'u_color', d.color); this.f1(T, 'u_tint_mix', d.tintMix);
       this.f1(T, 'u_alpha', d.alpha); this.f1(T, 'u_trail', d.trailLen ?? 0.06);
       this.f1(T, 'u_sel', d.sel ?? -100); this.f1(T, 'u_cut_on', d.cutOn ? 1 : 0); this.f1(T, 'u_cut', d.cut ?? 0);
-      gl.bindVertexArray(this.vTrails[this.cur]); gl.drawArraysInstanced(gl.LINES, 0, 2, this.n);
+      gl.bindVertexArray(this.vTrails[this.cur]); gl.drawArraysInstanced(gl.LINES, 0, 2, count);
     }
     const Pp = this.pPoints;
     gl.useProgram(Pp.p);
@@ -199,7 +205,7 @@ export class Renderer {
     this.f1(Pp, 'u_alpha', d.alpha); this.f1(Pp, 'u_point_px', d.pointPx); this.f1(Pp, 'u_gain', d.gain ?? 0.22);
     this.f1(Pp, 'u_sel', d.sel ?? -100); this.f1(Pp, 'u_cut_on', d.cutOn ? 1 : 0); this.f1(Pp, 'u_cut', d.cut ?? 0);
     this.f1(Pp, 'u_flow', d.flow ?? 0); this.f1(Pp, 'u_time', d.time ?? 0);
-    gl.bindVertexArray(this.vPoints[this.cur]); gl.drawArrays(gl.POINTS, 0, this.n);
+    gl.bindVertexArray(this.vPoints[this.cur]); gl.drawArrays(gl.POINTS, 0, count);
     gl.bindVertexArray(null);
   }
 
@@ -226,5 +232,13 @@ export class Renderer {
     gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out, 0, count * 4);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     return out;
+  }
+  dispose() {
+    const gl = this.gl;
+    for (const b of [...this.state, this.target, this.offset, this.tint, this.pick, this.seed, this.globe]) gl.deleteBuffer(b);
+    for (const v of [...this.vUpdate, ...this.vPoints, ...this.vTrails, this.vGlobe, this.vEmpty]) gl.deleteVertexArray(v);
+    for (const p of [this.pUpdate, this.pPoints, this.pTrails, this.pLines, this.pBg]) gl.deleteProgram(p.p);
+    gl.deleteTransformFeedback(this.tf);
+    gl.deleteTexture(this.tex);
   }
 }

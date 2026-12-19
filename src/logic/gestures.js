@@ -2,7 +2,7 @@
 // 21 normalized landmarks. Port of wondersnap/gestures.py (same thresholds) + openness and peace sign.
 export const WRIST = 0, THUMB_TIP = 4, MIDDLE_MCP = 9, MIDDLE_TIP = 12;
 export const TIPS = [8, 12, 16, 20], PIPS = [6, 10, 14, 18], MCPS = [5, 9, 13, 17];
-export const OPEN = 'open', FIST = 'fist', PEACE = 'peace', POINT = 'point', OTHER = 'other', NONE = 'none';
+export const OPEN = 'open', FIST = 'fist', PEACE = 'peace', POINT = 'point', HORNS = 'horns', THUMBS_UP = 'thumbs_up', OTHER = 'other', NONE = 'none';
 
 export const STANDARD = Object.freeze({
   extendedFingerRatio: 1.15,
@@ -30,41 +30,43 @@ export const FORGIVING = Object.freeze({
 
 export const GESTURE_PROFILES = Object.freeze({ standard: STANDARD, forgiving: FORGIVING });
 
-const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-export const handScale = (lm) => Math.max(d(lm[WRIST], lm[MIDDLE_MCP]), 1e-6);
+const d = (a, b, aspect = 1) => Math.hypot((a[0] - b[0]) * aspect, a[1] - b[1]);
+export const handScale = (lm, aspect = 1) => Math.max(d(lm[WRIST], lm[MIDDLE_MCP], aspect), 1e-6);
 
 /** Instant pose. Finger extended = tip clearly farther from wrist than its PIP joint (rotation-invariant). */
-export function classify(lm, profile = STANDARD) {
+export function classify(lm, profile = STANDARD, aspect = 1) {
   if (!lm) return NONE;
-  const ext = TIPS.map((t, i) => d(lm[t], lm[WRIST]) > d(lm[PIPS[i]], lm[WRIST]) * profile.extendedFingerRatio);
-  const curled = TIPS.map((t, i) => d(lm[t], lm[WRIST]) < d(lm[MCPS[i]], lm[WRIST]) * profile.curledFingerRatio);
-  const thumbOut = d(lm[THUMB_TIP], lm[17]) > handScale(lm) * profile.openThumbRatio;  // thumb tip far from pinky base
+  const ext = TIPS.map((t, i) => d(lm[t], lm[WRIST], aspect) > d(lm[PIPS[i]], lm[WRIST], aspect) * profile.extendedFingerRatio);
+  const curled = TIPS.map((t, i) => d(lm[t], lm[WRIST], aspect) < d(lm[MCPS[i]], lm[WRIST], aspect) * profile.curledFingerRatio);
+  const thumbOut = d(lm[THUMB_TIP], lm[17], aspect) > handScale(lm, aspect) * profile.openThumbRatio;  // thumb tip far from pinky base
   if (ext.every(Boolean) && thumbOut) return OPEN;
   if (curled.every(Boolean)) return FIST;
   if (ext[0] && ext[1] && curled[2] && curled[3]) return PEACE;           // ✌ index + middle up
   if (ext[0] && curled[1] && curled[2] && curled[3]) return POINT;        // ☝ index finger only
+  if (ext[0] && curled[1] && curled[2] && ext[3]) return HORNS;          // 🤘 index + pinky up
+  if (curled[0] && curled[1] && curled[2] && curled[3] && thumbOut && lm[THUMB_TIP][1] < lm[WRIST][1] - handScale(lm, aspect) * 0.3) return THUMBS_UP; // 👍
   return OTHER;
 }
 
 /** Pinch: thumb tip touching the index tip (not a fist, where they are also close). */
-export function pinched(lm) {
+export function pinched(lm, aspect = 1) {
   if (!lm) return false;
   // Pinch safety is invariant across static-gesture sensitivity presets.
-  return d(lm[THUMB_TIP], lm[8]) / handScale(lm) < 0.32 && classify(lm) !== FIST;
+  return d(lm[THUMB_TIP], lm[8], aspect) / handScale(lm, aspect) < 0.32 && classify(lm, STANDARD, aspect) !== FIST;
 }
 
-export const middleExtended = (lm) => d(lm[MIDDLE_TIP], lm[WRIST]) > d(lm[10], lm[WRIST]) * 1.15;
+export const middleExtended = (lm, aspect = 1) => d(lm[MIDDLE_TIP], lm[WRIST], aspect) > d(lm[10], lm[WRIST], aspect) * 1.15;
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 /** How open the hand is, 0 = tight fist .. 1 = fully open (fingers 80 %, thumb 20 %). */
-export function openness(lm, profile = STANDARD) {
+export function openness(lm, profile = STANDARD, aspect = 1) {
   if (!lm) return 0;
   let f = 0;
   for (let i = 0; i < 4; i++) {
-    const ratio = d(lm[TIPS[i]], lm[WRIST]) / Math.max(d(lm[MCPS[i]], lm[WRIST]), 1e-6);
+    const ratio = d(lm[TIPS[i]], lm[WRIST], aspect) / Math.max(d(lm[MCPS[i]], lm[WRIST], aspect), 1e-6);
     f += clamp01((ratio - profile.opennessFingerClosed) / (profile.opennessFingerOpen - profile.opennessFingerClosed));
   }
-  const thumbRatio = d(lm[THUMB_TIP], lm[17]) / handScale(lm);
+  const thumbRatio = d(lm[THUMB_TIP], lm[17], aspect) / handScale(lm, aspect);
   const thumb = clamp01((thumbRatio - profile.opennessThumbClosed) / (profile.opennessThumbOpen - profile.opennessThumbClosed));
   return 0.8 * (f / 4) + 0.2 * thumb;
 }

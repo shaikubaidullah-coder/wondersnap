@@ -89,7 +89,7 @@ test('gesture sensitivity selector applies static presets live without changing 
   noErrors();
 });
 
-test('02 the original story: snap -> sphere -> fist -> wonder -> open -> next -> snap -> dissolve', async ({ page }) => {
+test('02 the story: snap -> sphere -> fist -> form -> open -> dissolve -> fist -> re-form -> peace -> next -> snap -> dismiss', async ({ page }) => {
   const noErrors = watchErrors(page);
   await openApp(page);
   expect((await status(page)).state).toBe('idle');
@@ -100,7 +100,7 @@ test('02 the original story: snap -> sphere -> fist -> wonder -> open -> next ->
   let s = await status(page);
   expect(s.state).toBe('sphere');
   await shot(page, '02a-snap-burst');
-  await play(page, 1.6, { pose: 'open' });
+  await play(page, 1.6, null);
   const sphere = await cloud(page);
   expect(sphere.meanR).toBeGreaterThan(0.7);                            // particles swirl on a shell ~0.82
   expect(sphere.meanR).toBeLessThan(0.95);
@@ -119,11 +119,20 @@ test('02 the original story: snap -> sphere -> fist -> wonder -> open -> next ->
   expect(formed.meanSpeed).toBeLessThan(0.5);                           // settled into the building
   await shot(page, '02d-formed-turtle-tower');
 
-  await play(page, 0.4, { pose: 'open' });
+  await play(page, 1.2, { pose: 'open' });                              // open palm -> dissolve
   s = await status(page);
-  expect([s.state, s.name]).toEqual(['sphere', 'Eiffel Tower']);        // open hand -> next wonder
-  await play(page, 0.8, { pose: 'open' });
-  await shot(page, '02e-sphere-morphs-to-next-colour');
+  expect(s.state).toBe('dissolve');
+  const dis = await cloud(page);
+  expect(dis.meanR).toBeGreaterThan(1.2);
+  await shot(page, '02e-open-palm-dissolved');
+
+  await play(page, 2.8, { pose: 'fist' });                              // closed fist -> re-form
+  s = await status(page);
+  expect([s.state, s.name]).toEqual(['formed', 'Turtle Tower']);
+
+  await play(page, 0.4, { pose: 'peace' });                             // peace -> next model
+  s = await status(page);
+  expect([s.state, s.name]).toEqual(['sphere', 'Eiffel Tower']);
   await play(page, 3, { pose: 'fist' });
   s = await status(page);
   expect([s.state, s.name]).toEqual(['formed', 'Eiffel Tower']);
@@ -161,7 +170,7 @@ test('03 gallery: every wonder, engine and the car, formed', async ({ page }) =>
 async function explodeStory(page, name, tag) {
   const i = await indexOf(page, name);
   await page.evaluate((k) => window.wonderSnap.select(k), i);
-  await play(page, 0.8, { pose: 'open' });
+  await play(page, 0.8, null);
   expect((await status(page)).state).toBe('sphere');
   await play(page, 3.0, { pose: 'fist' });                                 // fist -> assemble
   let s = await status(page);
@@ -169,33 +178,38 @@ async function explodeStory(page, name, tag) {
   const assembled = await cloud(page);
   await shot(page, `${tag}a-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-assembled`);
 
-  await play(page, 1.2, { ramp: [0, 0.5] });                               // open the hand slightly...
-  await play(page, 1.0, { ramp: [0.5, 0.5] });
+  await page.locator('#explodeSlider').fill('50');
+  await page.locator('#explodeSlider').dispatchEvent('input');
+  await play(page, 1.4, null);
   s = await status(page);
-  expect(s.explode).toBeGreaterThan(0.25);
-  expect(s.explode).toBeLessThan(0.8);
-  await shot(page, `${tag}b-hand-half-open-${Math.round(s.explode * 100)}pct`);
+  expect(s.explode).toBeGreaterThan(0.35);
+  expect(s.explode).toBeLessThan(0.7);
+  await shot(page, `${tag}b-half-exploded-${Math.round(s.explode * 100)}pct`);
 
-  await play(page, 1.0, { ramp: [0.5, 1] });                               // ...then fully
-  await play(page, 1.5, { pose: 'open' });
+  await page.keyboard.press('e');
+  await play(page, 2.0, null);
   s = await status(page);
   expect(s.explode).toBeGreaterThan(0.97);
-  expect([s.state, s.name]).toEqual(['formed', name]);                     // open hand does NOT skip a machine
+  expect([s.state, s.name]).toEqual(['formed', name]);
   const exploded = await cloud(page);
-  // the exploded view is zoomed out by s.scale to stay on screen, so compare sizes in model units
   const span = (c) => Math.max(c.hi[0] - c.lo[0], c.hi[1] - c.lo[1], c.hi[2] - c.lo[2]);
   expect(s.scale).toBeLessThan(0.95);
-  expect(span(exploded) / s.scale).toBeGreaterThan(span(assembled) * 1.25);  // parts really flew apart
-  expect(exploded.maxR).toBeLessThan(1.35);                                // ...but stay on screen
-  await shot(page, `${tag}c-hand-open-fully-exploded`);
+  expect(span(exploded) / s.scale).toBeGreaterThan(span(assembled) * 1.25);
+  expect(exploded.maxR).toBeLessThan(1.35);
+  await shot(page, `${tag}c-fully-exploded`);
 
-  await play(page, 1.5, { ramp: [1, 0] });                                 // close the hand -> contract
-  await play(page, 1.5, { pose: 'fist' });
+  await page.keyboard.press('e');
+  await play(page, 2.0, null);
   s = await status(page);
   expect(s.explode).toBeLessThan(0.02);
   const back = await cloud(page);
-  expect(Math.abs(back.meanR - assembled.meanR)).toBeLessThan(0.03);       // one single machine again
-  await shot(page, `${tag}d-fist-contracted-again`);
+  expect(Math.abs(back.meanR - assembled.meanR)).toBeLessThan(0.03);
+
+  await play(page, 1.2, { pose: 'open' });                                 // open palm -> dissolve
+  expect((await status(page)).state).toBe('dissolve');
+  await play(page, 2.8, { pose: 'fist' });                                 // fist -> re-form
+  expect((await status(page)).state).toBe('formed');
+  await shot(page, `${tag}d-fist-reformed-again`);
 }
 
 test('04 Inline-4 engine: open hand = exploded view, fist = assembled', async ({ page }) => {
@@ -346,13 +360,14 @@ test('12 anatomy showcase: brain, heart, kidney exploded with every part named +
   for (const name of ['Human Brain', 'Human Heart', 'Kidney']) {
     const i = await indexOf(page, name);
     await page.evaluate((k) => window.wonderSnap.select(k), i);
-    await play(page, 0.6, { pose: 'open' });
+    await play(page, 0.6, null);
     await play(page, 3.0, { pose: 'fist' });
     const tag = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     await shot(page, `12-${tag}-a-assembled`);
-    await play(page, 1.5, { ramp: [0, 1] });
-    await play(page, 1.0, { pose: 'open', angle: 0.35 });                   // twist the open hand -> 3/4 view
-    await play(page, 1.0, { pose: 'open', angle: 0.35 });
+    await page.keyboard.press('e');
+    await play(page, 1.5, null);
+    await play(page, 1.0, { pose: 'fist', angle: 0.35 });                   // twist hand -> 3/4 view
+    await play(page, 1.0, { pose: 'fist', angle: 0.35 });
     const s = await status(page);
     expect([s.state, s.name]).toEqual(['formed', name]);
     expect(s.explode).toBeGreaterThan(0.97);
@@ -369,7 +384,7 @@ test('13 twist your hand to rotate the model, raise / lower it to tilt, G turns 
   const noErrors = watchErrors(page);
   await openApp(page);
   await page.evaluate(async (k) => window.wonderSnap.select(k), await indexOf(page, 'Human Heart'));
-  await play(page, 0.6, { pose: 'open' });
+  await play(page, 0.6, null);
   await play(page, 3.0, { pose: 'fist' });
   let s = await status(page);
   expect([s.state, s.handRotating]).toEqual(['formed', true]);
